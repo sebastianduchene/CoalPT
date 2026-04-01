@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>CoalPT Model — Flexneri Empirical Example</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+  body {
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    background: #fafafa;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  h1 {
+    margin: 20px 0 5px;
+    font-size: 22px;
+    color: #333;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: #777;
+    margin-bottom: 15px;
+  }
+  svg {
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+  }
+  .tooltip {
+    position: absolute;
+    background: rgba(0,0,0,0.85);
+    color: white;
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    line-height: 1.5;
+    pointer-events: none;
+    max-width: 320px;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+  .tooltip .tt-title {
+    font-weight: bold;
+    font-size: 14px;
+    margin-bottom: 4px;
+  }
+  .tooltip .tt-xml {
+    font-family: 'Menlo', 'Consolas', monospace;
+    font-size: 11px;
+    color: #adf;
+  }
+</style>
+</head>
+<body>
+<h1>CoalPT Model: Flexneri Empirical Example</h1>
+<p class="subtitle">Drag nodes to rearrange. Hover for details. Plate is replicated for each segment <em>s</em> ∈ {chromosome, plasmid}.</p>
+<div id="chart"></div>
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+const width = 820, height = 780;
+const nodeRadius = 24;
+
+const svg = d3.select("#chart").append("svg")
+  .attr("width", width).attr("height", height);
+
+const tooltip = d3.select("#tooltip");
+
+// --- Node definitions ---
+const nodes = [
+  { id: "pNe",    label: "LogN(0, 4)",     type: "hyperprior", x: 140, y: 55,  tt: { title: "Prior on Nₑ", desc: "LogNormal(M=0, S=4)", xml: '<LogNormal M="0" S="4"/>' }},
+  { id: "prho",   label: "LogN(0, 4)",     type: "hyperprior", x: 340, y: 55,  tt: { title: "Prior on ρ", desc: "LogNormal(M=0, S=4)", xml: '<LogNormal M="0" S="4"/>' }},
+  { id: "pr",     label: "1/x",            type: "hyperprior", x: 620, y: 55,  tt: { title: "Prior on clock rate r", desc: "Jeffreys prior (1/x)", xml: '<OneOnX/>' }},
+
+  { id: "Ne",     label: "Nₑ",             type: "latent",     x: 140, y: 140, tt: { title: "Effective population size", desc: "Controls coalescent rate: k(k−1) / (2Nₑ)", xml: 'id="Ne" init="100"' }},
+  { id: "rho",    label: "ρ",              type: "latent",     x: 340, y: 140, tt: { title: "Plasmid transfer rate", desc: "Per-lineage rate of plasmid conjugation", xml: 'id="plasmidTransferRate" init="0.1"' }},
+  { id: "r",      label: "r",              type: "latent",     x: 620, y: 140, tt: { title: "Clock rate (shared)", desc: "Strict clock rate shared across segments.\nAbsolute rate for segment s = r · μₛ", xml: 'id="clockRate.c" init="0.0005"' }},
+
+  { id: "N",      label: "𝒩",             type: "network",    x: 240, y: 255, tt: { title: "Phylogenetic network", desc: "Coalescent network with plasmid transfer events.\nChromosome and plasmid trees are embedded within.", xml: 'id="network" spec="SimulatedCoalescentWithPlamidsNetwork"' }},
+
+  { id: "Ts",     label: "Tₛ",             type: "latent",     x: 180, y: 395, tt: { title: "Segment tree", desc: "Tree for segment s, deterministically\nextracted from network 𝒩", xml: 'id="NC_004337.tree" / id="NC_004851.tree"' }},
+  { id: "mus",    label: "μₛ",             type: "latent",     x: 370, y: 395, tt: { title: "Relative mutation rate", desc: "Segment-specific relative rate.\nWeighted mean constrained to 1\nvia DeltaExchangeOperator.", xml: 'id="mutationRate.s:NC_004337" init="1"' }},
+  { id: "pmu",    label: "LogN",           type: "hyperprior", x: 370, y: 340, tt: { title: "Prior on μₛ", desc: "LogNormal(M=0.0005, S=2, meanInRealSpace)", xml: '<LogNormal meanInRealSpace="true" M="0.0005" S="2"/>' }},
+
+  { id: "pi",     label: "πₛ",             type: "latent",     x: 100, y: 510, tt: { title: "Base frequencies", desc: "Estimated nucleotide frequencies\nfor segment s (4-dimensional).", xml: 'id="freqParameter.s:NC_004337" init="(0.25)⁴"' }},
+  { id: "kappa",  label: "κₛ",             type: "latent",     x: 250, y: 510, tt: { title: "HKY transition/transversion ratio", desc: "Kappa parameter of the HKY\nsubstitution model for segment s.", xml: 'id="kappa.s:NC_004337" init="1.72"' }},
+  { id: "alpha",  label: "αₛ",             type: "latent",     x: 400, y: 510, tt: { title: "Gamma shape parameter", desc: "Shape of the Γ distribution for\namong-site rate heterogeneity (4 categories).", xml: 'id="gammaShape.s:NC_004337" init="0.50"' }},
+
+  { id: "ppi",    label: "Dirichlet",      type: "hyperprior", x: 100, y: 590, tt: { title: "Prior on πₛ", desc: "Flat Dirichlet prior on base frequencies", xml: "implicit uniform" }},
+  { id: "pkappa", label: "LogN(1, 1.25)",  type: "hyperprior", x: 250, y: 590, tt: { title: "Prior on κₛ", desc: "LogNormal(M=1, S=1.25)", xml: '<LogNormal M="1.0" S="1.25"/>' }},
+  { id: "palpha", label: "Exp(1)",         type: "hyperprior", x: 400, y: 590, tt: { title: "Prior on αₛ", desc: "Exponential with mean 1", xml: '<Exponential/>' }},
+
+  { id: "Ds",     label: "Dₛ",             type: "observed",   x: 250, y: 700, tt: { title: "Sequence alignment", desc: "Observed nucleotide alignment for segment s.\nchr: NC_004337 (31,711 sites, 8,770 patterns)\npla: NC_004851 (1,798 sites, 819 patterns)", xml: '<data id="NC_004337"> ... </data>' }},
+];
+
+const edges = [
+  { source: "pNe", target: "Ne" },
+  { source: "prho", target: "rho" },
+  { source: "pr", target: "r" },
+  { source: "pmu", target: "mus" },
+  { source: "ppi", target: "pi" },
+  { source: "pkappa", target: "kappa" },
+  { source: "palpha", target: "alpha" },
+  { source: "Ne", target: "N" },
+  { source: "rho", target: "N" },
+  { source: "N", target: "Ts" },
+  { source: "Ts", target: "Ds" },
+  { source: "mus", target: "Ds" },
+  { source: "r", target: "Ds" },
+  { source: "kappa", target: "Ds" },
+  { source: "alpha", target: "Ds" },
+  { source: "pi", target: "Ds" },
+];
+
+const nodeMap = {};
+nodes.forEach(n => nodeMap[n.id] = n);
+
+// --- Layers (draw order: plate -> edges -> nodes) ---
+const plateGroup = svg.append("g").attr("class", "plate-layer");
+const edgeGroup = svg.append("g").attr("class", "edge-layer");
+const nodeGroup = svg.append("g").attr("class", "node-layer");
+
+// --- Arrow marker ---
+svg.append("defs").append("marker")
+  .attr("id", "arrowhead")
+  .attr("viewBox", "0 0 10 10")
+  .attr("refX", 9).attr("refY", 5)
+  .attr("markerWidth", 7).attr("markerHeight", 7)
+  .attr("orient", "auto")
+  .append("path")
+  .attr("d", "M 0 0 L 10 5 L 0 10 Z")
+  .attr("fill", "#999");
+
+// --- Plate ---
+const plateRect = plateGroup.append("rect")
+  .attr("rx", 8).attr("ry", 8)
+  .attr("fill", "none")
+  .attr("stroke", "#999")
+  .attr("stroke-width", 1.5)
+  .attr("stroke-dasharray", "8,4");
+
+const plateLabel = plateGroup.append("text")
+  .attr("text-anchor", "end")
+  .attr("font-size", 12)
+  .attr("fill", "#777")
+  .attr("font-style", "italic")
+  .text("s ∈ {chr, pla}");
+
+// IDs of nodes inside the plate
+const plateNodeIds = new Set(["Ts", "mus", "pmu", "pi", "kappa", "alpha", "ppi", "pkappa", "palpha", "Ds"]);
+
+function updatePlate() {
+  const padding = 25;
+  const plateNodes = nodes.filter(n => plateNodeIds.has(n.id));
+  const xMin = d3.min(plateNodes, n => n.x) - padding - 40;
+  const xMax = d3.max(plateNodes, n => n.x) + padding + 40;
+  const yMin = d3.min(plateNodes, n => n.y) - padding - 20;
+  const yMax = d3.max(plateNodes, n => n.y) + padding + 20;
+
+  plateRect
+    .attr("x", xMin).attr("y", yMin)
+    .attr("width", xMax - xMin).attr("height", yMax - yMin);
+  plateLabel
+    .attr("x", xMax - 10).attr("y", yMax - 10);
+}
+
+// --- Draw edges ---
+function edgeEndpoints(src, tgt) {
+  const dx = tgt.x - src.x, dy = tgt.y - src.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  if (dist === 0) return { sx: src.x, sy: src.y, tx: tgt.x, ty: tgt.y };
+  const ux = dx / dist, uy = dy / dist;
+
+  const srcR = (src.type === "hyperprior") ? 14 : nodeRadius;
+  const tgtR = (tgt.type === "hyperprior") ? 14 : nodeRadius + 4;
+
+  return {
+    sx: src.x + ux * srcR,
+    sy: src.y + uy * srcR,
+    tx: tgt.x - ux * tgtR,
+    ty: tgt.y - uy * tgtR,
+  };
+}
+
+const edgeLines = edgeGroup.selectAll("line")
+  .data(edges).enter().append("line")
+  .attr("stroke", "#bbb")
+  .attr("stroke-width", 1.5)
+  .attr("marker-end", "url(#arrowhead)");
+
+function updateEdges() {
+  edgeLines.each(function(e) {
+    const src = nodeMap[e.source], tgt = nodeMap[e.target];
+    const { sx, sy, tx, ty } = edgeEndpoints(src, tgt);
+    d3.select(this)
+      .attr("x1", sx).attr("y1", sy)
+      .attr("x2", tx).attr("y2", ty);
+  });
+}
+
+// --- Draw nodes ---
+function measureText(text) {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  ctx.font = "12px Helvetica Neue, Arial, sans-serif";
+  return ctx.measureText(text).width;
+}
+
+const nodeGroups = nodeGroup.selectAll(".node")
+  .data(nodes).enter().append("g")
+  .attr("class", "node")
+  .attr("transform", d => `translate(${d.x},${d.y})`)
+  .style("cursor", "grab");
+
+// Hyperprior rectangles
+nodeGroups.filter(d => d.type === "hyperprior")
+  .append("rect")
+  .attr("class", "node-shape")
+  .attr("x", d => -measureText(d.label) / 2 - 8)
+  .attr("y", -12)
+  .attr("width", d => measureText(d.label) + 16)
+  .attr("height", 24)
+  .attr("rx", 4).attr("ry", 4)
+  .attr("fill", "white")
+  .attr("stroke", "#888")
+  .attr("stroke-width", 1.2);
+
+// Latent circles
+nodeGroups.filter(d => d.type === "latent")
+  .append("circle")
+  .attr("class", "node-shape")
+  .attr("r", nodeRadius)
+  .attr("fill", "white")
+  .attr("stroke", "#555")
+  .attr("stroke-width", 1.8);
+
+// Network node (double circle)
+nodeGroups.filter(d => d.type === "network")
+  .each(function() {
+    d3.select(this).append("circle")
+      .attr("class", "node-shape")
+      .attr("r", nodeRadius)
+      .attr("fill", "white")
+      .attr("stroke", "#555")
+      .attr("stroke-width", 1.8);
+    d3.select(this).append("circle")
+      .attr("r", nodeRadius - 4)
+      .attr("fill", "white")
+      .attr("stroke", "#555")
+      .attr("stroke-width", 1);
+  });
+
+// Observed circles (filled)
+nodeGroups.filter(d => d.type === "observed")
+  .append("circle")
+  .attr("class", "node-shape")
+  .attr("r", nodeRadius)
+  .attr("fill", "#d0d0d0")
+  .attr("stroke", "#555")
+  .attr("stroke-width", 1.8);
+
+// Labels
+nodeGroups.append("text")
+  .attr("text-anchor", "middle")
+  .attr("dy", d => d.type === "hyperprior" ? 4 : 5)
+  .attr("font-size", d => d.type === "hyperprior" ? 12 : 16)
+  .attr("fill", "#333")
+  .attr("font-style", d => d.id === "N" ? "italic" : "normal")
+  .style("pointer-events", "none")
+  .text(d => d.label);
+
+// --- Drag behavior ---
+const drag = d3.drag()
+  .on("start", function(event, d) {
+    d3.select(this).raise().style("cursor", "grabbing");
+    tooltip.style("opacity", 0);
+  })
+  .on("drag", function(event, d) {
+    d.x = event.x;
+    d.y = event.y;
+    d3.select(this).attr("transform", `translate(${d.x},${d.y})`);
+    updateEdges();
+    updatePlate();
+  })
+  .on("end", function(event, d) {
+    d3.select(this).style("cursor", "grab");
+  });
+
+nodeGroups.call(drag);
+
+// --- Tooltip (on hover, not during drag) ---
+nodeGroups
+  .on("mouseover", function(event, d) {
+    if (event.buttons) return; // skip during drag
+    d3.select(this).select(".node-shape")
+      .attr("stroke", "#2196F3").attr("stroke-width", 2.5);
+
+    // Highlight connected edges
+    edgeLines.attr("stroke", e =>
+      (e.source === d.id || e.target === d.id) ? "#2196F3" : "#ddd"
+    ).attr("stroke-width", e =>
+      (e.source === d.id || e.target === d.id) ? 2.2 : 1
+    );
+
+    let html = `<div class="tt-title">${d.tt.title}</div>`;
+    html += `<div>${d.tt.desc.replace(/\n/g, '<br>')}</div>`;
+    html += `<div class="tt-xml" style="margin-top:6px">${d.tt.xml}</div>`;
+
+    tooltip.html(html)
+      .style("opacity", 1)
+      .style("left", (event.pageX + 15) + "px")
+      .style("top", (event.pageY - 10) + "px");
+  })
+  .on("mousemove", function(event) {
+    if (event.buttons) return;
+    tooltip
+      .style("left", (event.pageX + 15) + "px")
+      .style("top", (event.pageY - 10) + "px");
+  })
+  .on("mouseout", function(event, d) {
+    d3.select(this).select(".node-shape")
+      .attr("stroke", d => d.type === "hyperprior" ? "#888" : "#555")
+      .attr("stroke-width", d => d.type === "hyperprior" ? 1.2 : 1.8);
+    edgeLines.attr("stroke", "#bbb").attr("stroke-width", 1.5);
+    tooltip.style("opacity", 0);
+  });
+
+// --- Legend ---
+const leg = svg.append("g").attr("transform", "translate(560, 330)");
+
+leg.append("text").attr("y", 0).attr("font-weight", "bold").attr("font-size", 13).attr("fill", "#555").text("Legend");
+
+leg.append("circle").attr("cx", 12).attr("cy", 25).attr("r", 9).attr("fill", "white").attr("stroke", "#555").attr("stroke-width", 1.5);
+leg.append("text").attr("x", 28).attr("y", 29).attr("font-size", 12).attr("fill", "#555").text("Estimated");
+
+leg.append("circle").attr("cx", 12).attr("cy", 50).attr("r", 9).attr("fill", "#d0d0d0").attr("stroke", "#555").attr("stroke-width", 1.5);
+leg.append("text").attr("x", 28).attr("y", 54).attr("font-size", 12).attr("fill", "#555").text("Observed");
+
+leg.append("rect").attr("x", 3).attr("y", 66).attr("width", 18).attr("height", 16).attr("rx", 3).attr("fill", "white").attr("stroke", "#888").attr("stroke-width", 1.2);
+leg.append("text").attr("x", 28).attr("y", 79).attr("font-size", 12).attr("fill", "#555").text("Prior dist.");
+
+leg.append("circle").attr("cx", 12).attr("cy", 100).attr("r", 9).attr("fill", "white").attr("stroke", "#555").attr("stroke-width", 1.5);
+leg.append("circle").attr("cx", 12).attr("cy", 100).attr("r", 6).attr("fill", "white").attr("stroke", "#555").attr("stroke-width", 1);
+leg.append("text").attr("x", 28).attr("y", 104).attr("font-size", 12).attr("fill", "#555").text("Network");
+
+leg.append("rect").attr("x", 3).attr("y", 116).attr("width", 18).attr("height", 14).attr("rx", 3).attr("fill", "none").attr("stroke", "#999").attr("stroke-dasharray", "4,2").attr("stroke-width", 1.2);
+leg.append("text").attr("x", 28).attr("y", 128).attr("font-size", 12).attr("fill", "#555").text("Plate (repeated)");
+
+// --- Initial render ---
+updateEdges();
+updatePlate();
+</script>
+</body>
+</html>
